@@ -1,0 +1,20 @@
+services:
+  spark:
+    image: spark:3.5.9-scala2.12-java17-ubuntu
+    working_dir: /opt/lab
+    volumes:
+      - ./target:/opt/lab/target:ro
+      - ./lib:/opt/lab/lib:ro
+      - ./warehouse:/opt/lab/warehouse
+      - ./log4j2.properties:/opt/lab/log4j2.properties:ro
+    entrypoint:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - local[2]
+      - --class
+      - ru.itmo.lab5.App
+      - --jars
+      - /opt/lab/lib/iceberg.jar
+      - --driver-java-options
+      - -Dfile.encoding=UTF-8 -Dlog4j.configurationFile=/opt/lab/log4j2.properties
+      - /opt/lab/target/iceberg-lab.jar
