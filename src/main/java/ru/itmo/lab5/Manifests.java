@@ -7,8 +7,13 @@ import org.apache.avro.generic.GenericRecord;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -17,22 +22,20 @@ final class Manifests {
     }
 
     static Set<Path> inspect(Metadata metadata) throws IOException {
-        int amountId = metadata.fields().get("amount");
         Set<Path> active = new TreeSet<>();
         System.out.println("Manifest List: " + metadata.manifestList().getFileName());
-        System.out.printf("data_file.lower_bounds[%d] .. upper_bounds[%d] (amount)%n", amountId, amountId);
         try (var list = open(metadata.manifestList())) {
             for (GenericRecord manifest : list) {
                 Path file = Metadata.localPath(manifest.get("manifest_path").toString());
                 System.out.printf("Manifest: %s  added_snapshot_id=%s%n",
                         file.getFileName(), manifest.get("added_snapshot_id"));
-                readEntries(file, amountId, active);
+                readEntries(file, metadata.fields(), active);
             }
         }
         return active;
     }
 
-    private static void readEntries(Path file, int amountId, Set<Path> active) throws IOException {
+    private static void readEntries(Path file, List<Metadata.Field> fields, Set<Path> active) throws IOException {
         try (var entries = open(file)) {
             for (GenericRecord entry : entries) {
                 int status = (int) entry.get("status");
@@ -47,10 +50,9 @@ final class Manifests {
                 if (status != 2) {
                     active.add(path);
                 }
-                System.out.printf("  %d %-8s  rows=%s  amount=[%s, %s]  %s%n",
-                        status, label, data.get("record_count"),
-                        bound(data.get("lower_bounds"), amountId),
-                        bound(data.get("upper_bounds"), amountId), path.getFileName());
+                System.out.printf("  %d %-8s  rows=%s  %s%n",
+                        status, label, data.get("record_count"), path.getFileName());
+                printBounds(data, fields);
             }
         }
     }
@@ -59,18 +61,41 @@ final class Manifests {
         return new DataFileReader<>(path.toFile(), new GenericDatumReader<>());
     }
 
-    // В Avro карта с целочисленными ключами хранится как массив пар key/value.
-    private static Double bound(Object bounds, int fieldId) {
-        if (bounds == null) {
-            return null;
+    private static void printBounds(GenericRecord data, List<Metadata.Field> fields) {
+        var lower = boundsById(data.get("lower_bounds"));
+        var upper = boundsById(data.get("upper_bounds"));
+        String format = "    %-3s %-14s %-8s %-15s %s%n";
+        System.out.printf(format, "ID", "column", "type", "lower_bounds", "upper_bounds");
+        for (var field : fields) {
+            System.out.printf(format, field.id(), field.name(), field.type(),
+                    decode(lower.get(field.id()), field.type()), decode(upper.get(field.id()), field.type()));
         }
+    }
+
+    // В Avro карта с целочисленными ключами хранится как массив пар key/value.
+    private static Map<Integer, ByteBuffer> boundsById(Object bounds) {
+        if (bounds == null) {
+            return Map.of();
+        }
+        Map<Integer, ByteBuffer> result = new HashMap<>();
         for (Object item : (Collection<?>) bounds) {
             GenericRecord pair = (GenericRecord) item;
-            if ((int) pair.get("key") == fieldId) {
-                ByteBuffer bytes = (ByteBuffer) pair.get("value");
-                return bytes.duplicate().order(ByteOrder.LITTLE_ENDIAN).getDouble();
-            }
+            result.put((Integer) pair.get("key"), (ByteBuffer) pair.get("value"));
         }
-        return null;
+        return result;
+    }
+
+    private static String decode(ByteBuffer bytes, String type) {
+        if (bytes == null) {
+            return "—";
+        }
+        ByteBuffer value = bytes.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        return switch (type) {
+            case "int" -> Integer.toString(value.getInt());
+            case "string" -> StandardCharsets.UTF_8.decode(value).toString();
+            case "date" -> LocalDate.ofEpochDay(value.getInt()).toString();
+            case "double" -> Double.toString(value.getDouble());
+            default -> throw new IllegalArgumentException("Неизвестный тип границы: " + type);
+        };
     }
 }

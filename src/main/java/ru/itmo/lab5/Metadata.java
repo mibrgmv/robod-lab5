@@ -7,11 +7,13 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.stream.Collectors;
 
-record Metadata(Path json, int schemaId, Map<String, Integer> fields, long snapshotId, Path manifestList) {
+record Metadata(Path json, int schemaId, List<Field> fields, long snapshotId, Path manifestList) {
+    record Field(int id, String name, String type) {}
+
     private static final ObjectMapper JSON = new ObjectMapper();
 
     static Metadata read(Path table) throws IOException {
@@ -22,9 +24,10 @@ record Metadata(Path json, int schemaId, Map<String, Integer> fields, long snaps
         JsonNode root = JSON.readTree(file.toFile());
         int schemaId = root.required("current-schema-id").asInt();
         JsonNode schema = find(root.required("schemas"), "schema-id", schemaId);
-        Map<String, Integer> fields = new LinkedHashMap<>();
+        List<Field> fields = new ArrayList<>();
         for (JsonNode field : schema.required("fields")) {
-            fields.put(field.required("name").asText(), field.required("id").asInt());
+            fields.add(new Field(field.required("id").asInt(), field.required("name").asText(),
+                    field.required("type").asText()));
         }
 
         long snapshotId = root.path("current-snapshot-id").asLong(-1);
@@ -33,7 +36,7 @@ record Metadata(Path json, int schemaId, Map<String, Integer> fields, long snaps
             JsonNode snapshot = find(root.required("snapshots"), "snapshot-id", snapshotId);
             list = localPath(snapshot.required("manifest-list").asText());
         }
-        return new Metadata(file, schemaId, fields, snapshotId, list);
+        return new Metadata(file, schemaId, List.copyOf(fields), snapshotId, list);
     }
 
     private static JsonNode find(JsonNode nodes, String key, long id) throws IOException {
@@ -50,8 +53,8 @@ record Metadata(Path json, int schemaId, Map<String, Integer> fields, long snaps
     }
 
     void print() {
-        String columns = fields.entrySet().stream()
-                .map(field -> field.getKey() + "#" + field.getValue())
+        String columns = fields.stream()
+                .map(field -> field.name() + "#" + field.id())
                 .collect(Collectors.joining(", "));
         System.out.printf("%s  snapshot=%s  schema=%d  [%s]%n",
                 json.getFileName(), snapshotId == -1 ? "—" : snapshotId, schemaId, columns);
